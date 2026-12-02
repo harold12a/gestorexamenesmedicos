@@ -1,6 +1,12 @@
 # 🩺 Gestor de Exámenes Médicos Ocupacionales (EMO)
 
-Aplicación web para **registrar, programar, buscar y hacer seguimiento** a las asignaciones de exámenes médicos ocupacionales (ingreso, periódicos, egreso, recomendaciones laborales). Reemplaza el control en Excel, donde el estado de cada persona se marcaba **con el color de la fila** y la búsqueda era manual.
+![Pruebas](https://github.com/harold12a/gestorexamenesmedicos/actions/workflows/pruebas.yml/badge.svg)
+
+Aplicación web para **registrar, programar, buscar y hacer seguimiento** a las asignaciones de exámenes médicos ocupacionales (ingreso, periódicos, egreso, recomendaciones laborales), con un **pipeline ETL** que procesa documentos (PDF) y los deja listos para consultar.
+
+## 🚀 Demo en vivo (datos ficticios)
+
+👉 **[gestor-emo-harold.streamlit.app](https://gestor-emo-harold.streamlit.app)**
 
 ## ¿Qué problema resuelve?
 
@@ -13,15 +19,16 @@ Aplicación web para **registrar, programar, buscar y hacer seguimiento** a las 
 | Duplicados y errores pasan desapercibidos | Pestaña de **calidad de datos** (duplicados, citas vencidas, faltantes) |
 | Hay que recordar qué exámenes lleva cada tipo | Se **autocompletan** según el tipo de examen |
 | Reportes hechos a mano | **Tablero** y preguntas en lenguaje natural con IA |
+| Los documentos (PDF) quedan sueltos en carpetas | **Pipeline ETL**: se extraen, limpian, clasifican y guardan en la base |
 
-## Funciones
+## Funciones de la aplicación
 
 - **🔎 Buscar y editar:** filtros por estado, ciudad, tipo de examen, examen incluido y rango de fechas. Ficha editable con historial.
 - **📊 Tablero:** totales, citas de los próximos días, gráficos por estado, ciudad y mes.
 - **➕ Nueva asignación:** formulario con autocompletado de exámenes y aviso si la cédula ya tiene registros.
 - **🤖 Preguntar:** "¿Quiénes no asistieron en Palmira este mes?" → la IA (Gemini) genera la consulta y se ejecuta en local.
 - **🧹 Calidad de datos:** posibles duplicados, estados por revisar, agendados con cita vencida, sin datos de contacto.
-- **📥 Importar / ⬇️ Exportar:** importa el Excel actual (leyendo el estado desde el color de la fila) y exporta a Excel en cualquier momento.
+- **📥 Importar / ⬇️ Exportar:** importa el Excel actual (leyendo el estado desde el color de la fila) y exporta a Excel.
 
 ## 🔒 Privacidad y datos sensibles
 
@@ -29,62 +36,149 @@ Esta aplicación maneja **datos personales y datos relativos a la salud**, que e
 
 - Los datos se guardan en un archivo local (`data/emo.db`), **no en la nube**.
 - La función de IA **solo envía a Google la pregunta y la estructura de la tabla**, nunca registros de personas. La consulta se ejecuta en local y en **modo solo lectura**, y se bloquea cualquier instrucción que no sea de lectura.
-- El `.gitignore` impide subir a GitHub los Excel, la base de datos y las claves.
-- Acceso con contraseña (`APP_PASSWORD`).
-- Para mostrar el proyecto se incluyen **datos de demostración ficticios** (`python -m src.demo`).
+- El `.gitignore` impide subir a GitHub los Excel, la base de datos, los documentos procesados y las claves.
+- Acceso con contraseña (`APP_PASSWORD`). La demo pública (`MODO_DEMO`) solo usa datos ficticios y desactiva la importación.
 
 > Antes de usarlo con datos reales en una organización, valida con el responsable de protección de datos dónde se aloja, quién accede y la política de tratamiento.
 
-## 🚀 Instalación
+## ⚙️ Instalación
 
 ```bash
-git clone https://github.com/TU_USUARIO/gestor-emo.git
-cd gestor-emo
+git clone https://github.com/harold12a/gestorexamenesmedicos.git
+cd gestorexamenesmedicos
 python -m venv .venv
 .venv\Scripts\activate          # Windows  (en Mac/Linux: source .venv/bin/activate)
 pip install -r requirements.txt
 ```
 
-Copia `.env.example` como `.env` y llena tus valores. Luego:
+Copia `.env.example` como `.env` y llena tus valores.
+
+## ▶️ Ejecutar la aplicación
 
 ```bash
 streamlit run app.py
 ```
 
-Desde el panel izquierdo: **Importar desde Excel**, o **Cargar datos de demostración**.
+Desde el panel izquierdo: **Importar desde Excel**, o **Cargar datos de demostración**. También se puede importar desde la terminal:
 
-Importar también desde la terminal:
 ```bash
 python -m src.importar_excel "ruta/al/archivo.xlsx"
 python -m src.importar_excel "ruta/al/archivo.xlsx" --hoja JUEGOS
 ```
 
+## 🔄 Pipeline ETL de documentos
+
+Procesa documentos de forma **independiente de la interfaz**, en tres etapas:
+
+```mermaid
+flowchart LR
+    DOC[Documentos PDF] -->|E| EXT[extraer.py]
+    EXT --> S1[(salida/extraidos)]
+    S1 -->|T| TRF[transformar.py]
+    TRF --> S2[(salida/transformados)]
+    S2 -->|L| CAR[cargar.py]
+    CAR --> DB[(Base de datos:<br/>documentos + ejecuciones_etl)]
+```
+
+| Etapa | Qué hace |
+|---|---|
+| **E – Extract** | Lee cada PDF y obtiene id (huella del archivo), nombre, tipo, fecha de ingreso, texto y metadatos. Un archivo dañado no detiene el lote. |
+| **T – Transform** | Limpia el texto, normaliza fechas a `AAAA-MM-DD`, unifica nombres de campos, clasifica por categoría y detecta duplicados por contenido. Estados: `processed`, `duplicate`, `rejected`. |
+| **L – Load** | Guarda solo los `processed` con SQLAlchemy. Es **idempotente** (ejecutarlo varias veces no duplica nada), detecta duplicados contra cargas anteriores y registra cada ejecución en una bitácora. |
+
+### Cómo ejecutarlo
+
+```bash
+# 1. (Opcional) Crear documentos de prueba ficticios en documentos_prueba/
+python -m pipeline.crear_documentos_prueba
+
+# 2. Ejecutar las tres etapas
+python -m pipeline.extraer documentos_prueba
+python -m pipeline.transformar
+python -m pipeline.cargar
+
+# 3. Revisar los resultados en la base (documentos, ejecuciones y control de duplicados)
+python -m pipeline.revisar_bd
+```
+
+Resultados intermedios para revisar:
+- `salida/extraidos/` — un JSON por documento con el texto crudo.
+- `salida/transformados/` — un JSON por documento en el esquema común, y `_reporte.csv` con el resumen del lote.
+
+Para empezar de cero (borra **solo** las tablas del ETL, no las asignaciones):
+```bash
+python -m pipeline.revisar_bd --reiniciar
+```
+
+### Base de datos
+
+Por defecto usa SQLite (`data/emo.db`). Para usar PostgreSQL o MySQL, define en el `.env`:
+```
+DATABASE_URL=postgresql+psycopg://usuario:clave@localhost:5432/emo
+```
+
+## ✅ Pruebas automatizadas
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+Las pruebas usan **archivos y una base de datos temporales**: nunca tocan `data/emo.db` ni tus documentos. Cubren:
+
+- **Extracción:** PDF con texto, sin texto, dañado, tipo no soportado, mismo archivo → mismo id.
+- **Transformación:** limpieza, fechas en distintos formatos, clasificación, duplicados por contenido, rechazos y avisos.
+- **Carga:** idempotencia, duplicados entre cargas, actualizaciones, errores aislados y bitácora.
+- **Importación de Excel:** fechas reales del Excel, horas, cédulas, ciudades y coherencia entre `demo.py` y `config.py`.
+- **Seguridad de la IA:** bloqueo de SQL peligroso, conexión de solo lectura y que el prompt no lleve datos personales.
+
+Las pruebas se ejecutan solas en GitHub (**GitHub Actions**) con cada `push`.
+
 ## 🗂️ Estructura
 
 ```
-gestor-emo/
-├── app.py                 # Interfaz (Streamlit)
-├── src/
-│   ├── config.py          # Estados, exámenes, matriz tipo→exámenes, colores del Excel
-│   ├── db.py              # Base de datos SQLite + historial de cambios
-│   ├── importar_excel.py  # Limpieza e importación del Excel (fechas, ciudades, estado por color)
-│   ├── consulta_ia.py     # Preguntas en lenguaje natural → SQL (Gemini), seguro y local
-│   └── demo.py            # Generador de datos ficticios
-├── data/                  # Base de datos local (ignorada por git)
-├── requirements.txt
+gestorexamenesmedicos/
+├── app.py                     # Interfaz (Streamlit)
+├── src/                       # Lógica de la aplicación
+│   ├── config.py              # Estados, exámenes, matriz tipo→exámenes, colores del Excel
+│   ├── db.py                  # Base de datos SQLite + historial de cambios
+│   ├── importar_excel.py      # Limpieza e importación del Excel
+│   ├── consulta_ia.py         # Preguntas en lenguaje natural → SQL (Gemini), seguro y local
+│   └── demo.py                # Generador de datos ficticios
+├── pipeline/                  # ETL de documentos (independiente de Streamlit)
+│   ├── extraer.py             # E: lectura de PDF
+│   ├── transformar.py         # T: limpieza, fechas, clasificación, duplicados
+│   ├── modelos.py             # Tablas con SQLAlchemy
+│   ├── cargar.py              # L: carga idempotente + bitácora
+│   ├── revisar_bd.py          # Revisión de resultados
+│   └── crear_documentos_prueba.py
+├── tests/                     # Pruebas automatizadas (pytest)
+├── .github/workflows/         # Ejecución automática de pruebas
+├── data/                      # Base de datos local (ignorada por git)
+├── requirements.txt           # Dependencias de la aplicación
+├── requirements-dev.txt       # + dependencias para pruebas
 └── .env.example
 ```
 
 ## 🛠️ Tecnologías
 
-Python · Streamlit · SQLite · pandas · openpyxl · Google Gemini (`gemini-3.5-flash`)
+| Tecnología | Uso |
+|---|---|
+| Python 3.12 | Lenguaje de todo el sistema |
+| Streamlit | Interfaz web |
+| SQLite + SQLAlchemy | Persistencia (portable a PostgreSQL/MySQL) |
+| pandas | Filtros, reportes y detección de duplicados |
+| openpyxl | Lectura del Excel (incluidos los colores de celda) |
+| PyMuPDF | Extracción de texto y metadatos de PDF |
+| Google Gemini (`gemini-3.5-flash`) | Preguntas en lenguaje natural → SQL |
+| pytest + GitHub Actions | Pruebas automatizadas |
 
 ## 🧭 Próximos pasos
 
-- Usuarios con roles (consulta / edición / administrador).
-- Recordatorio automático por correo o WhatsApp antes de la cita.
-- Carga del certificado de aptitud (PDF) en cada asignación.
-- Base de datos en un servidor (PostgreSQL) para trabajo en equipo.
+- Orquestador: un solo comando para E → T → L, con una carpeta por ejecución.
+- API con FastAPI para consultar documentos y ejecuciones.
+- Base de conocimiento (embeddings + búsqueda vectorial + RAG) sobre los documentos procesados.
+- Capa de agentes con herramientas bien definidas.
 
 ## 👤 Autor
 
