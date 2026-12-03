@@ -1,5 +1,6 @@
 """Crea PDFs de prueba (contenido FICTICIO) en documentos_prueba/ para probar el ETL.
-Uso:  python -m pipeline.crear_documentos_prueba"""
+Uso:  python -m pipeline.crear_documentos_prueba        (crea los documentos)
+      python -m pipeline.crear_documentos_prueba --v2   (simula cambios: una nueva versión y un archivo re-guardado)"""
 from pathlib import Path
 
 import pymupdf
@@ -68,5 +69,30 @@ def crear():
     return sorted(p.name for p in CARPETA.iterdir())
 
 
+def _guardar_pdf(nombre, paginas, metadata):
+    doc = pymupdf.open()
+    for texto in paginas:
+        doc.new_page().insert_text((50, 72), texto, fontsize=11)
+    doc.set_metadata(metadata)
+    doc.save(CARPETA / nombre)
+
+
+def crear_version_2():
+    """Simula cambios para probar la regla de versiones:
+    - procedimiento_agendamiento.pdf: el TEXTO cambia (nueva versión del procedimiento).
+    - servicios_ips_demo.pdf: se vuelve a guardar con el MISMO texto (cambian los bytes, no el contenido)."""
+    proc = DOCUMENTOS["procedimiento_agendamiento.pdf"]
+    nuevo_texto = (proc["paginas"][0].replace("Versión 2 - Vigente desde: 2026-09-01", "Versión 3 - Vigente desde: 2026-12-01")
+                   + "\nPaso 6. Enviar recordatorio al servidor un día antes de la cita.")
+    _guardar_pdf("procedimiento_agendamiento.pdf", [nuevo_texto], proc["metadata"])
+    serv = DOCUMENTOS["servicios_ips_demo.pdf"]
+    _guardar_pdf("servicios_ips_demo.pdf", serv["paginas"], {**serv["metadata"], "keywords": "re-guardado"})
+    return ["procedimiento_agendamiento.pdf (texto nuevo)", "servicios_ips_demo.pdf (mismo texto, re-guardado)"]
+
+
 if __name__ == "__main__":
-    print("Creados en documentos_prueba/:", crear())
+    import sys
+    if "--v2" in sys.argv:
+        print("Modificados:", crear_version_2())
+    else:
+        print("Creados en documentos_prueba/:", crear())

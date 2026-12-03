@@ -1,7 +1,7 @@
-"""ETL — Paso B (Transform): toma lo extraído, lo limpia, lo normaliza, lo clasifica y detecta duplicados.
-Deja cada documento en el ESQUEMA COMÚN (DocumentoProcesado), listo para cargarse en la base (Paso C).
+"""ETL — Paso B (Transform): toma lo extraído, lo limpia, lo normaliza y lo clasifica.
+Deja cada documento en el ESQUEMA COMÚN (DocumentoProcesado). NO decide si es válido: eso lo hace validar.py.
 
-Entrada: salida/extraidos/*.json     Salida: salida/transformados/*.json + _reporte.csv
+Entrada: salida/extraidos/*.json     Salida: salida/transformados/*.json
 Uso desde la terminal:  python -m pipeline.transformar
 """
 import hashlib
@@ -11,21 +11,19 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
-import pandas as pd
-
 from src import config
 from src.importar_excel import sin_tildes
 
 from .extraer import CARPETA_SALIDA as CARPETA_EXTRAIDOS
 
 CARPETA_TRANSFORMADOS = CARPETA_EXTRAIDOS.parent / "transformados"
-LONGITUD_MINIMA = 50  # menos caracteres que esto → el documento no tiene contenido útil
 
 
 @dataclass
 class DocumentoProcesado:
     """Esquema común: forma de TODO documento después de transformarlo, sin importar su origen."""
-    document_id: str
+    document_id: str                 # huella del archivo: identifica esta VERSIÓN del archivo
+    source_key: str                  # identidad del documento (nombre del archivo): igual entre versiones
     filename: str
     document_type: str
     category: str                    # servicios | procedimientos | certificados | otros
@@ -38,9 +36,8 @@ class DocumentoProcesado:
     word_count: int
     ingested_at: str
     processed_at: str
-    processing_status: str           # processed | duplicate | rejected
-    duplicate_of: str | None = None  # si es duplicado, id del documento original
-    issues: list = field(default_factory=list)
+    extraction_status: str           # se conserva para que la validación pueda juzgarlo
+    extraction_errors: list = field(default_factory=list)
 
 
 # ---------------- Reglas de transformación (se ajustan aquí, sin tocar el resto) ----------------
@@ -123,14 +120,19 @@ def huella_contenido(texto: str) -> str:
     return hashlib.sha256(normalizado.encode("utf-8")).hexdigest()[:16]
 
 
+def clave_origen(filename: str) -> str:
+    """Identidad del documento: el nombre del archivo en minúsculas. Dos versiones del mismo archivo comparten clave."""
+    return filename.strip().lower()
+
+
 def transformar(extraido: dict) -> DocumentoProcesado:
-    """Transforma UN documento extraído al esquema común y decide si es válido (processed) o no (rejected)."""
+    """Transforma UN documento extraído al esquema común (no decide si es válido)."""
     meta = unificar_metadatos(extraido.get("metadata"))
     contenido = limpiar_texto(extraido.get("content", ""))
     fechas = encontrar_fechas(contenido)
-
-    doc = DocumentoProcesado(
+    return DocumentoProcesado(
         document_id=extraido["document_id"],
+        source_key=clave_origen(extraido["filename"]),
         filename=extraido["filename"],
         document_type=extraido["document_type"],
         category=clasificar(meta["subject"], meta["title"], extraido["filename"], contenido),
@@ -143,64 +145,29 @@ def transformar(extraido: dict) -> DocumentoProcesado:
         word_count=len(contenido.split()),
         ingested_at=extraido["ingested_at"],
         processed_at=datetime.now().astimezone().isoformat(timespec="seconds"),
-        processing_status="processed",
+        extraction_status=extraido.get("extraction_status", "error"),
+        extraction_errors=extraido.get("errors", []),
     )
-
-    if extraido.get("extraction_status") != "extracted":
-        doc.processing_status = "rejected"
-        doc.issues.append(f"Extracción '{extraido.get('extraction_status')}': " + "; ".join(extraido.get("errors", [])))
-    elif len(contenido) < LONGITUD_MINIMA:
-        doc.processing_status = "rejected"
-        doc.issues.append(f"Texto demasiado corto ({len(contenido)} caracteres).")
-    elif not fechas:
-        doc.issues.append("No se encontró ninguna fecha en el texto.")  # aviso: no impide procesarlo
-    return doc
-
-
-def marcar_duplicados(docs: list) -> None:
-    """Entre los documentos válidos, marca como 'duplicate' los que repiten el texto de otro anterior."""
-    tabla = pd.DataFrame([
-        {"pos": i, "id": d.document_id, "huella": d.content_hash, "ingreso": d.ingested_at, "archivo": d.filename}
-        for i, d in enumerate(docs) if d.processing_status == "processed"
-    ])
-    if tabla.empty:
-        return
-    tabla = tabla.sort_values(["ingreso", "archivo"])                    # el que entró primero es el original
-    originales = tabla.drop_duplicates("huella").set_index("huella")["id"]
-    for fila in tabla[tabla.duplicated("huella", keep="first")].itertuples():
-        d = docs[fila.pos]
-        d.processing_status = "duplicate"
-        d.duplicate_of = originales[fila.huella]
-        d.issues.append(f"Mismo contenido que {d.duplicate_of}.")
 
 
 def transformar_lote(carpeta_entrada: Path = CARPETA_EXTRAIDOS) -> list:
-    """Transforma todos los JSON extraídos de una carpeta y marca los duplicados entre ellos."""
+    """Transforma todos los JSON extraídos de una carpeta."""
     extraidos = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(carpeta_entrada).glob("*.json"))]
-    docs = [transformar(e) for e in extraidos]
-    marcar_duplicados(docs)
-    return docs
+    return [transformar(e) for e in extraidos]
 
 
 def guardar(docs: list, carpeta: Path = CARPETA_TRANSFORMADOS) -> Path:
-    """Guarda un JSON por documento y un reporte del lote (_reporte.csv) para revisar en Excel."""
+    """Guarda un JSON por documento en la zona intermedia (staging)."""
     carpeta.mkdir(parents=True, exist_ok=True)
     for d in docs:
         (carpeta / f"{d.document_id}.json").write_text(
             json.dumps(asdict(d), ensure_ascii=False, indent=2), encoding="utf-8")
-    reporte = pd.DataFrame([asdict(d) for d in docs])[
-        ["document_id", "filename", "category", "processing_status", "document_date", "word_count", "duplicate_of", "issues"]]
-    reporte["issues"] = reporte["issues"].map(" | ".join)
-    ruta = carpeta / "_reporte.csv"
-    reporte.to_csv(ruta, index=False, encoding="utf-8-sig")  # utf-8-sig: Excel muestra bien las tildes
-    return ruta
+    return carpeta
 
 
 if __name__ == "__main__":
     docs = transformar_lote()
-    ruta = guardar(docs)
+    carpeta = guardar(docs)
     for d in docs:
-        print(f"{d.processing_status:<10} {d.document_id}  {d.filename:<32} {d.category:<15} "
-              f"{d.document_date or '—':<11} {'; '.join(d.issues)}")
-    resumen = pd.Series([d.processing_status for d in docs]).value_counts().to_dict()
-    print(f"\nResumen: {resumen}\nReporte: {ruta}")
+        print(f"{d.document_id}  {d.filename:<32} {d.category:<15} {d.document_date or '—':<11} {d.word_count:>4} palabras")
+    print(f"\n{len(docs)} documentos transformados en: {carpeta}")
